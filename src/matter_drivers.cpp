@@ -17,6 +17,7 @@ using SystemMode = Thermostat::SystemModeEnum;
 constexpr chip::EndpointId endpoint = 1;
 SemaphoreHandle_t bus;
 bool reporting;  // Accessed only under the CHIP stack lock.
+GreeMatterView view{false, GREE_MODE_UNKNOWN, false, 0, 2400, 2100};  // Guarded by bus.
 
 SystemMode to_matter(GreeMode mode)
 {
@@ -31,28 +32,19 @@ SystemMode to_matter(GreeMode mode)
     return SystemMode::kOff;
 }
 
-void report(const GreeSnapshot *snapshot)
+void report()
 {
     chip::DeviceLayer::PlatformMgr().LockChipStack();
     reporting = true;
     chip::app::DataModel::Nullable<int16_t> temperature;
-    if (snapshot && snapshot->has_room_temp) {
-        temperature.SetNonNull(snapshot->room_centi_c);
+    if (view.has_room_temp) {
+        temperature.SetNonNull(view.room_centi_c);
     }
     Thermostat::Attributes::LocalTemperature::Set(endpoint, temperature);
-    if (snapshot) {
-        OnOff::Attributes::OnOff::Set(endpoint, snapshot->powered);
-        const auto mode = snapshot->powered ? to_matter(snapshot->mode) : SystemMode::kOff;
-        Thermostat::Attributes::SystemMode::Set(endpoint, mode);
-        if (snapshot->has_target && !snapshot->antifrost &&
-            snapshot->target_centi_c >= GREE_MIN_CENTI_C &&
-            snapshot->target_centi_c <= GREE_MAX_CENTI_C) {
-            if (mode == SystemMode::kCool)
-                Thermostat::Attributes::OccupiedCoolingSetpoint::Set(endpoint, snapshot->target_centi_c);
-            if (mode == SystemMode::kHeat)
-                Thermostat::Attributes::OccupiedHeatingSetpoint::Set(endpoint, snapshot->target_centi_c);
-        }
-    }
+    OnOff::Attributes::OnOff::Set(endpoint, view.powered);
+    Thermostat::Attributes::SystemMode::Set(endpoint, to_matter(view.mode));
+    Thermostat::Attributes::OccupiedCoolingSetpoint::Set(endpoint, view.cooling_target_centi_c);
+    Thermostat::Attributes::OccupiedHeatingSetpoint::Set(endpoint, view.heating_target_centi_c);
     reporting = false;
     chip::DeviceLayer::PlatformMgr().UnlockChipStack();
 }
@@ -100,8 +92,8 @@ void refresh_task(void *)
 {
     for (;;) {
         if (xSemaphoreTake(bus, pdMS_TO_TICKS(700)) == pdTRUE) {
-            GreeSnapshot live{};
-            report(gree_board_read(&live) ? &live : nullptr);
+            gree_board_synchronize(&view, nullptr);
+            report();
             xSemaphoreGive(bus);
         }
         vTaskDelay(pdMS_TO_TICKS(2500));
@@ -117,7 +109,6 @@ bool gree_matter_reporting()
 
 CHIP_ERROR matter_driver_room_aircon_init()
 {
-    report(nullptr);
     if (!gree_board_init()) return CHIP_ERROR_INCORRECT_STATE;
     bus = xSemaphoreCreateMutex();
     if (!bus) return CHIP_ERROR_NO_MEMORY;
@@ -132,14 +123,9 @@ CHIP_ERROR matter_driver_room_aircon_init()
 void matter_driver_uplink_update_handler(AppEvent *event)
 {
     if (!event || !bus || xSemaphoreTake(bus, pdMS_TO_TICKS(700)) != pdTRUE) return;
-    GreeSnapshot live{};
     GreeRequest request{};
-    bool known = gree_board_read(&live);
-    if (known && read_request(*event, request) && gree_decide(&live, &request) == GREE_REQUEST_SEND) {
-        gree_board_write(&request);
-        known = gree_board_read(&live);
-    }
-    report(known ? &live : nullptr);
+    gree_board_synchronize(&view, read_request(*event, request) ? &request : nullptr);
+    report();
     xSemaphoreGive(bus);
 }
 

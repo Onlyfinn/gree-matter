@@ -51,6 +51,7 @@ typedef enum {
 } GreeDecision;
 
 GreeDecision gree_decide(const GreeSnapshot *live, const GreeRequest *request);
+bool gree_target_is_valid(int16_t target_centi_c);
 
 #ifdef __cplusplus
 }
