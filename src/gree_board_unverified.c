@@ -6,14 +6,15 @@ bool gree_board_init(void)
     return false;
 }
 
-bool gree_board_read(GreeSnapshot *snapshot)
+bool gree_board_read(GreeBoardReading *reading)
 {
-    (void)snapshot;
+    (void)reading;
     return false;
 }
 
-bool gree_board_write(const GreeRequest *request)
+bool gree_board_write(const GreeStockUpdate *update, uint32_t expected_revision)
 {
-    (void)request;
+    (void)update;
+    (void)expected_revision;
     return false;
 }

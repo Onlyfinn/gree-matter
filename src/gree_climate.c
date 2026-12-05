@@ -15,7 +15,7 @@ static bool supported_mode(GreeMode mode)
     return false;
 }
 
-static bool valid_target(int16_t target)
+bool gree_target_is_valid(int16_t target)
 {
     return target >= GREE_MIN_CENTI_C && target <= GREE_MAX_CENTI_C && target % 100 == 0;
 }
@@ -41,7 +41,7 @@ GreeDecision gree_decide(const GreeSnapshot *live, const GreeRequest *request)
         const GreeMode required = request->operation == GREE_WRITE_COOLING_TARGET ?
             GREE_MODE_COOL : GREE_MODE_HEAT;
         if (!live->powered || live->mode != required || live->antifrost ||
-            !valid_target(request->target_centi_c)) {
+            !gree_target_is_valid(request->target_centi_c)) {
             return GREE_REQUEST_INVALID;
         }
         return live->has_target && live->target_centi_c == request->target_centi_c ?

@@ -15,7 +15,7 @@ ZAP = EXAMPLE / "room-air-conditioner-app.zap"
 SOURCES = (
     "gree_climate.h", "gree_climate.c",
     "gree_uart_frame.h", "gree_uart_frame.c",
-    "gree_board_port.h", "gree_board_unverified.c", "matter_drivers.cpp",
+    "gree_board_port.h", "gree_board_sync.c", "gree_board_unverified.c", "matter_drivers.cpp",
 )
 
 
@@ -76,6 +76,7 @@ def main():
     make = replace_once(make, driver, driver +
         "CSRC += $(MATTER_EXAMPLE_DIR)/$(DEVICE_TYPE)/gree_climate.c\n" +
         "CSRC += $(MATTER_EXAMPLE_DIR)/$(DEVICE_TYPE)/gree_uart_frame.c\n" +
+        "CSRC += $(MATTER_EXAMPLE_DIR)/$(DEVICE_TYPE)/gree_board_sync.c\n" +
         "CSRC += $(MATTER_EXAMPLE_DIR)/$(DEVICE_TYPE)/gree_board_unverified.c\n")
 
     interaction = (sdk / INTERACTION).read_text(encoding="utf-8")

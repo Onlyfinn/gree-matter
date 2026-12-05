@@ -52,8 +52,10 @@ int test_climate(void)
     assert(gree_decide(&live, &power) == GREE_REQUEST_INVALID);
 
     assert(!gree_board_init());
-    assert(!gree_board_read(&live));
-    assert(!gree_board_write(&power));
+    GreeBoardReading reading = {0};
+    GreeStockUpdate update = {0};
+    assert(!gree_board_read(&reading));
+    assert(!gree_board_write(&update, reading.revision));
     return 0;
 }
 

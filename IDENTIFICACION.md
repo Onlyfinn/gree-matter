@@ -31,7 +31,7 @@ Realtek incluye el RTL8721CSM por nombre en la documentación de su SDK Matter p
 
 El perfil de trabajo queda en **UART3, PB_1 TX, PB_2 RX, 4800 8E1** y trama `7E 7E` con longitud y suma de control. El binario aporta los parámetros y los pines lógicos. Faltan el pinout del conector de esta placa, los niveles eléctricos y las tramas de órdenes y estado observadas en la unidad. [API serie de Realtek](https://github.com/Ameba-AIoT/ameba-rtos-d/blob/7569200fb8304daa61a9f09ccf439ada38d6de2e/component/common/mbed/targets/hal/rtl8721d/serial_api.c) · [Designación de pines](https://github.com/Ameba-AIoT/ameba-rtos-d/blob/7569200fb8304daa61a9f09ccf439ada38d6de2e/component/common/mbed/targets/hal/rtl8721d/PinNames.h)
 
-El validador del prototipo reproduce la envoltura para tramas completas y rechaza longitudes y sumas incorrectas. Las tramas válidas todavía requieren identificar el tipo de mensaje antes de interpretar el estado del aire.
+El validador del prototipo coincidió con la rutina original en 160 tramas sintéticas completas, que cubren las longitudes de 1 a 53, errores de cabecera y suma incorrecta, y un caso de 54 bytes. La prueba se ejecutó en un emulador Cortex‑M33 con el 2.11 de referencia. Para interpretar el estado del aire sigue pendiente contrastar el contenido de mensajes con capturas de la placa.
 
 ## Flash y arranque
 
@@ -49,6 +49,14 @@ Las direcciones `0x08006000` y `0x08206000` aparecen juntas como enteros de 32 b
 
 Las direcciones enlazadas de la tabla proceden de las cabeceras internas de la carga. El paquete permite reconstruir parte del mapa OTA. Quedan por determinar la ubicación y el contenido del cargador inicial, la calibración, los datos de fábrica y las reglas de validación específicas de Gree.
 
+### Recuperación del 2.11
+
+El descenso de 2.12 a 2.11 documentado para el 4MWB65VR partía de un módulo operativo. El 2.12 seguía conectado a Gree+ y podía recibir la orden de actualización por MQTT. Si una imagen de prueba impide arrancar, conectarse a Wi‑Fi o atender la actualización, esa vía remota deja de estar disponible. [Descenso documentado en el 4MWB65VR](https://github.com/home-assistant/core/issues/176486#issuecomment-5154115030)
+
+El 2.11 incluye una rutina de gestión de marcas de arranque en `0x02EB40`. Las llamadas en `0x02ED64` y `0x02FC00` llegan a ella tras la comprobación de la imagen. La rutina escribe la marca de la imagen nueva en la primera llamada al controlador de flash y pone a cero la marca de la otra ranura en la segunda. La emulación de las instrucciones originales confirmó la secuencia en ambas direcciones y simuló un fallo en cada escritura. El primer fallo evitó que la rutina intentara modificar la marca anterior. Con un fallo en la segunda devolvió error después de haber solicitado ambas escrituras. La prueba interceptó las operaciones de flash y se limitó a observar las llamadas. Esta secuencia coincide con la OTA de referencia de Realtek. [Nota de aplicación AN0400, §12.3.2–12.3.3](https://files.seeedstudio.com/products/102110419/Basic%20documents/AN0400%20Ameba-D%20Application%20Note_v3_watermark.pdf#page=99)
+
+La presencia de dos ranuras OTA no demuestra una vuelta automática tras un fallo de la aplicación. Para una prueba reversible hace falta comprobar en un módulo equivalente la vía de recuperación independiente de la red, confirmar el mapa físico y verificar una copia restaurable que preserve los datos de esta placa. La documentación genérica de Realtek describe un modo de descarga serie. El acceso y los pines de esa vía siguen pendientes para la GRJW05-J8. [Modo de descarga del SDK AmebaD](https://github.com/Ameba-AIoT/ameba-rtos-d#5-downloading-images-to-ameba-d)
+
 ## Coexistencia de Matter y EWPE
 
 El objetivo es añadir Matter al 4MWB65VR manteniendo EWPE Smart y el protocolo local del firmware 2.11. El ejemplo de laboratorio comprueba el modelo de dispositivo y los límites de climatización. El binario de fábrica sirve como referencia de comportamiento y estructura.
@@ -63,15 +71,21 @@ El análisis estático del 2.11 localizó referencias de instrucciones Thumb a d
 | `0x074444` | `0x074954` | Conexión MQTT establecida |
 | `0x0744DC` | `0x07496C` | Suscripción a un tema MQTT |
 
-El bloque que empieza en `0x0742CC` lee un campo de estado en el desplazamiento `0x6C` de su estructura. La rutina en `0x074298` escribe ese mismo campo. En la ruta de conexión, la llamada de `0x074434` llega a `0x085F1C`, que comprueba el tipo MQTT 2 (`CONNACK`). Su valor de retorno controla la rama que llega a la traza de conexión establecida. Otra rama invoca `0x074298` con estado cero. Para la suscripción, dos ramas llaman a `0x0741B2` con argumentos distintos. Esto permite seguir la secuencia de conexión y suscripción en el binario. Aún se necesita seguir los callbacks de mensajes entrantes para encontrar dónde convergen con las órdenes LAN y la cola de la placa. [Definición de CONNACK en MQTT](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/mqtt-v3.1.1.html)
+El bloque que empieza en `0x0742CC` lee un campo de estado en el desplazamiento `0x6C` de su estructura. La rutina en `0x074298` escribe ese mismo campo. En la ruta de conexión, la llamada de `0x074434` llega a `0x085F1C`, que comprueba el tipo MQTT 2 (`CONNACK`). Su valor de retorno controla la rama que llega a la traza de conexión establecida. Otra rama invoca `0x074298` con estado cero. En emulación, el decodificador original interpretó dos respuestas sintéticas con códigos MQTT 0 y 5. La prueba se limita al decodificador. [Definición de CONNACK en MQTT](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/mqtt-v3.1.1.html)
+
+La instrucción en `0x05BB8A` carga el puntero al callback de aplicación `0x0729B0` y la llamada en `0x05BB90` se lo pasa al ciclo MQTT. Dentro de ese ciclo, las llamadas en `0x074694` y `0x0746B8` llevan a la deserialización y entrega de publicaciones. El callback copia el contenido recibido y llama al procesador de Gree `0x05AD2A` desde `0x0729F2`. El mismo procesador tiene otra entrada en `0x05BBBC`. Esta ruta se verificó en las instrucciones del archivo. Los ensayos de recepción y reconexión con EWPE quedan pendientes en la placa.
 
 ### Estado y órdenes de climatización
 
 En `0x0FACAC` empieza la tabla de punteros a propiedades. Está enlazada en RAM en `0x1001CB68`. La consultan instrucciones en `0x059278` y `0x05945E`. La tabla da los índices 0, 1, 2 y 77 para `Pow`, `Mod`, `SetTem` y `TemSen`. También confirma los índices 203, 204 y 205 para temperatura exterior, evaporador y compresor que publicó cmroche. Que una propiedad figure en la tabla confirma su nombre e índice en esta compilación. Para interpretar su valor real hace falta seguir quién lo produce y cómo lo codifica. [Análisis independiente de la misma compilación](https://github.com/cmroche/greeclimate/issues/264)
 
+Las instrucciones en `0x059274` y `0x05945A` cargan la misma dirección de datos `0x10021DB8`. En las rutas correspondientes se observan un almacenamiento de 16 bits en `0x059286` y una lectura de 16 bits en `0x0594B4`, ambos indexados respecto a esa base. Esto identifica una tabla de valores compartida. Hace falta verificar qué operaciones internas avisan a la placa y publican el estado confirmado a los clientes.
+
 El despachador carga en `0x05A6FC` la tabla de órdenes que empieza en `0x0FB468`. Recorre registros de 16 bytes y hace una llamada indirecta al manejador en `0x05A728`. Los registros `status` y `cmd` apuntan a `0x059522` y `0x059738` en el archivo. Ambos llaman a una rutina común en `0x059138` y luego siguen rutas distintas.
 
-Una rama de `cmd` pasa por `0x0595E8` y `0x058182` hasta `0x06F90E`. Esta rutina escribe `7E 7E` y longitud `0x2F` en un búfer. La dirección física de esa trama y su función concreta siguen pendientes. En otra ruta, `0x07071C` llama al validador UART y comprueba su resultado antes de procesar la trama. Queda por cerrar dónde aterriza un mensaje entrante de EWPE y cómo el firmware confirma cada cambio de estado en la placa.
+Una rama de `cmd` pasa por `0x0595E8` y `0x058182` hasta `0x06F90E`. Este constructor carga `Pow`, `Mod` y `SetTem` de la tabla compartida y los codifica en un búfer con cabecera `7E 7E 2F 01`. El emulador reprodujo siete combinaciones de esos campos. Con estados sintéticos de 8 °C y 10 °C el constructor codificó el valor en un campo diferente del que usa entre 16 y 30 °C. También mantuvo los bits del modo Frío cuando se probó Frío y 10 °C juntos. El ensayo se limita al búfer y la aceptación de esos valores en el equipo sigue pendiente. En otra ruta, `0x07071C` llama al validador UART y comprueba su resultado antes de procesar la trama.
+
+El prototipo pasa solo `Pow`, `Mod` y `SetTem` a un controlador simulado, que comprueba la revisión antes de aceptar los cambios. La consigna requiere confirmar el formato de grados Celsius enteros. El siguiente paso es identificar la operación original que verifica, encola y confirma el cambio para conectar el prototipo en ese punto. [Propiedades y unidades del protocolo Gree](https://github.com/tomikaa87/gree-remote/blob/master/README.md)
 
 El archivo también lleva referencias a GATT, LwIP, mbedTLS y almacenamiento FTL. La presencia de esas referencias informa el análisis. Quedan por verificar la secuencia completa de conexión y reconexión de EWPE, el estado de IPv6 que expone esta compilación y el presupuesto de RAM en funcionamiento. El SDK de Matter para AmebaD habilita soporte de rutas IPv6 en LwIP y aplica su propia configuración TLS. Antes de compilar ambos servicios juntos se debe confirmar que Matter no altera el comportamiento que usa EWPE. [Configuración del SDK AmebaD](https://github.com/Ameba-AIoT/ameba-rtos-matter/blob/26c1933f24a8d5698ddd847b0c23034328aa1db2/project/amebad/Makefile.include.matter)
 
@@ -79,7 +93,13 @@ La integración se plantearía como un servicio separado dentro del mismo firmwa
 
 La separación entre las dos direcciones OTA es de 2 MiB. La carga original ocupa 1.012 KiB, por lo que la diferencia aritmética es 1.036 KiB. Esa cifra es un techo teórico entre ranuras. La capacidad utilizable, la posición real de los datos de fábrica y el tamaño y RAM de una compilación completa de coexistencia quedan pendientes de medir. La dirección que Realtek emplea en su ejemplo de datos Matter debe contrastarse con el mapa Gree antes de usarla. [Ejemplo de almacenamiento de datos Matter de Realtek](https://github.com/Ameba-AIoT/ameba-rtos-matter/blob/main/tools/factorydata/README.md#flashing-the-factory-data-binary-file)
 
-Para llegar a un binario arrancable hay que localizar un punto de integración compatible con la aplicación original, disponer de código o de un método de extensión de esa compilación y enlazar Matter con los recursos de la placa. Las pruebas deben comprobar el alta Matter en la red existente, órdenes y estado desde EWPE y desde Matter en la misma sesión, y la reconexión a EWPE después de un reinicio o una pérdida temporal de red. Las referencias públicas del módulo aportan contexto sobre la conexión Gree+ en la versión 2.11. Este trabajo aún no ha medido el tráfico ni la reconexión de EWPE en el equipo del salón. [Pruebas públicas con el 2.11](https://github.com/home-assistant/core/issues/176486#issuecomment-5154115030)
+### Pruebas necesarias para una imagen instalable
+
+1. Identificar la operación original que tramita y confirma el cambio y comprobar cómo mantiene el estado coherente entre mando, LAN y EWPE.
+2. Confirmar la referencia y el mapa de flash de esta placa, las regiones de fábrica y una vía de recuperación al 2.11. Medir flash y RAM con una compilación completa que conserve la aplicación original.
+3. En una placa equivalente, verificar arranque, alta de Matter con el Wi‑Fi existente y órdenes en ambos sentidos durante una misma sesión con EWPE. Comprobar la reconexión tras reinicio y pérdida de red, y el retorno al 2.11 con la configuración conservada.
+
+El trabajo actual cubre análisis de la OTA, seguimiento estático de las rutas y pruebas aisladas de software. Las referencias públicas aportan pruebas de Gree+ con el 2.11 en otras unidades. [Pruebas públicas con el 2.11](https://github.com/home-assistant/core/issues/176486#issuecomment-5154115030)
 
 ## Repetir el análisis en el ordenador
 
@@ -93,6 +113,12 @@ Cuando exista una imagen candidata con la misma estructura OTA, el comparador in
 
 ```sh
 python3 analyze_ota.py 362001068254-v2.11.bin --compare candidata.bin
+```
+
+Para una candidata que conserve la estructura actual y las dos secciones KM0 exactas, el control estructural también comprueba cabecera, destino, tamaño máximo teórico, orden, terminador y relleno. El resultado informa sobre el archivo. El cargador y el retorno al 2.11 requieren pruebas separadas.
+
+```sh
+python3 analyze_ota.py 362001068254-v2.11.bin --check-ota-layout candidata.bin
 ```
 
 ## Qué falta confirmar
