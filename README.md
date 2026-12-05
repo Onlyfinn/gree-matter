@@ -16,18 +16,24 @@ El código adapta el ejemplo oficial **Room Air Conditioner** (`0x0072`) de Real
 
 - `src/gree_climate.c` valida cada orden contra el estado leído del equipo.
 - `src/gree_uart_frame.c` valida sin hardware la envoltura serie `7E 7E`, la longitud y la suma de control observadas en el 2.11.
-- `src/matter_drivers.cpp` conecta el ejemplo Matter con el puerto de placa. Lee antes de escribir, vuelve a leer después y publica el estado devuelto.
-- `src/gree_board_port.h` define las operaciones de entrada y salida que debe implementar la revisión física.
+- `src/matter_drivers.cpp` conecta el ejemplo Matter con el puerto y repone los atributos con el estado confirmado.
+- `src/gree_board_sync.c` valida cada orden contra una lectura reciente y verifica el resultado con una segunda lectura. Si se pierde la confirmación, conserva la última consigna confirmada y marca la temperatura ambiente como desconocida.
+- `src/gree_board_port.h` define el contrato de placa. El controlador original deberá verificar la revisión del estado y admitir la orden en la misma operación para respetar cambios de EWPE o del mando ocurridos entre la lectura y la escritura. El prototipo envía solo `Pow`, `Mod` y `SetTem`. La consigna requiere confirmar el formato de grados Celsius enteros.
 - `src/gree_board_unverified.c` es un puerto inerte. El ejemplo preparado carece de acceso a pines y de órdenes para el aire.
 - `prepare_sdk.py` adapta el archivo ZAP, el controlador y el Makefile en una copia del SDK. Quita el ventilador y los sensores de demostración de Realtek. El modelo anuncia el rango real del termostato y la temperatura interior se publica cuando hay una lectura confirmada.
 
 ## Verificación y compilación
 
-La adaptación se aplicó a una copia limpia de `Ameba-AIoT/ameba-rtos-matter`, rama `release/v1.4.2`, commit `26c1933f24a8d5698ddd847b0c23034328aa1db2`. Se comprobó el tipo de dispositivo 0x0072, el endpoint de climatización y los límites de 16–30 °C en el modelo ZAP resultante. Compilé los dos módulos C a objetos ARM Thumb para Cortex-M33 y ejecuté las pruebas del mismo código compilado para WebAssembly. Pasaron los casos de límite, modo incompatible, antihielo y puerto inerte.
+La adaptación se aplicó a una copia limpia de `Ameba-AIoT/ameba-rtos-matter`, rama `release/v1.4.2`, commit `26c1933f24a8d5698ddd847b0c23034328aa1db2`. Se comprobó el tipo de dispositivo 0x0072, el endpoint de climatización y los límites de 16–30 °C en el modelo ZAP resultante. Los cuatro módulos C compilaron para Cortex‑M33 y pasaron las tres suites en WebAssembly.
 
-El validador UART también compila para Cortex-M33 y su prueba en WebAssembly cubre cabecera, longitud, suma de control, tramas truncadas y longitud máxima. La adaptación del SDK incorpora el validador al ejemplo de climatización con el puerto de placa inerte.
+El emulador ejecuta rutinas del 2.11 original a partir de una copia local cuyo SHA‑256 comprueba. En la revisión se comparó el validador del prototipo con el original en 160 tramas UART sintéticas completas. También se decodificaron dos respuestas MQTT `CONNACK` y se comprobaron siete combinaciones de encendido, modo y consigna. En cuatro escenarios de OTA se interceptaron las escrituras de flash para verificar su secuencia y el tratamiento de los fallos. Repetición opcional con Python 3.9 o posterior y Unicorn.
 
-Pruebas del núcleo en un ordenador con compilador C:
+```sh
+python3 -m pip install unicorn==2.1.4
+python3 verify_stock.py /ruta/al/362001068254-v2.11.bin --uart-vectors stock-uart-vectors.json
+```
+
+Pruebas del núcleo en un ordenador con compilador C.
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -I src \
@@ -36,7 +42,12 @@ cc -std=c11 -Wall -Wextra -Werror -I src \
 cc -std=c11 -Wall -Wextra -Werror -I src \
   src/gree_uart_frame.c tests/test_uart_frame.c -o test_uart_frame
 ./test_uart_frame
+cc -std=c11 -Wall -Wextra -Werror -I src \
+  src/gree_climate.c src/gree_board_sync.c tests/test_board_sync.c -o test_board_sync
+./test_board_sync
 ```
+
+La simulación usa un puerto de prueba en memoria. Comprueba los comandos confirmados y repetidos, cambios externos de modo, consigna o unidad antes de escribir, la consigna rechazada de 10 °C en frío y escrituras rechazadas. También cubre la pérdida de acuse y la recuperación de la lectura sin reenviar la orden. El Makefile incorpora el sincronizador y el puerto de placa inerte al ejemplo. El enlace de una imagen que conserve el firmware original y sus servicios queda pendiente.
 
 La guía de Realtek indica Ubuntu 22.04 o posterior para preparar el SDK completo, generar el modelo Matter y compilar las imágenes KM0 y KM4. Este entorno es Windows y el trabajo entregado llega hasta el código de la aplicación y la adaptación del SDK. [Guía de compilación de Realtek para AmebaD](https://github.com/Ameba-AIoT/ameba-rtos-matter/blob/release/v1.4.2/docs/amebad_general_build.md)
 
@@ -49,6 +60,16 @@ python3 prepare_sdk.py /ruta/a/una/copia-limpia/de/ameba-rtos-matter
 Para generar una imagen compatible con el módulo instalado falta confirmar la referencia exacta del SoC y la flash y las regiones de arranque y fábrica que quedan fuera de la actualización. El análisis del 2.11 da **UART3, PB_1 TX, PB_2 RX, 4800 8E1** y el formato de trama. Falta verificar el conector, los niveles y los mensajes con la placa interior de esta revisión. [Detalles del análisis](IDENTIFICACION.md#enlace-interno-deducido-del-firmware-211)
 
 El proyecto carece de un binario de arranque para el Gree. La investigación y las pruebas se han hecho en el ordenador, sin actualizar ni flashear el aparato.
+
+## Recuperación y comprobación OTA
+
+El 2.11 contiene una rutina que escribe la marca de arranque de la imagen nueva y después invalida la de la ranura anterior. El descenso remoto desde el 2.12 funcionó con el módulo operativo y conectado a la nube. El ensayo de una imagen modificada requiere una vía de recuperación comprobada que funcione aunque el módulo quede sin red. [Evidencia de la rutina y estado de recuperación](IDENTIFICACION.md#recuperación-del-211)
+
+El analizador compara archivos locales. El modo estructural comprueba formato, destino, límites teóricos, secciones y conservación de KM0 para una candidata que siga el esquema del 2.11.
+
+```sh
+python3 analyze_ota.py /ruta/al/362001068254-v2.11.bin --check-ota-layout /ruta/a/candidata.bin
+```
 
 ## Firmware original de referencia
 

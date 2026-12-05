@@ -33,9 +33,15 @@ GREE_211_MQTT_CALLS = (
     (0x74474, 0x741B2, "llamada desde la rama posterior a la conexión"),
     (0x744B2, 0x74298, "reinicio del estado ante el fallo de conexión"),
     (0x744C8, 0x741B2, "llamada anterior a la traza de suscripción"),
+    (0x5BB90, 0x742CC, "ciclo MQTT con callback de aplicación como argumento"),
+    (0x74694, 0x86264, "deserialización de una publicación"),
+    (0x746B8, 0x74038, "entrega de la publicación deserializada"),
+    (0x729F2, 0x5AD2A, "callback de aplicación hacia el procesador de Gree"),
 )
 GREE_211_KM4_XIP = 0x0E000020
 GREE_211_KM4_XIP_FILE_OFFSET = 0x13040
+GREE_211_OTA_SIGNATURE_ROUTINE = 0x2EB40
+GREE_211_FLASH_WRITE_VENEER = 0x2E524
 GREE_211_PROPERTY_TABLE = 0xFACAC
 GREE_211_PROPERTY_INDEXES = (
     (0, b"Pow"),
@@ -46,11 +52,20 @@ GREE_211_PROPERTY_INDEXES = (
     (204, b"InEvaTem"),
     (205, b"CompressorTem"),
 )
+GREE_211_PROPERTY_LOADS = (
+    (0x59274, 5, 0x10021DB8),
+    (0x59278, 7, 0x1001CB68),
+    (0x5945A, 7, 0x10021DB8),
+    (0x5945E, 8, 0x1001CB68),
+)
 GREE_211_COMMAND_ENTRIES = (
     (0xFB478, b"status", 0x59522),
     (0xFB488, b"cmd", 0x59738),
 )
 GREE_211_CONTROL_CALLS = (
+    (0x5BBBC, 0x5AD2A, "segundo camino de entrada al procesador de Gree"),
+    (0x5AE64, 0x5A8C8, "rama del procesador hacia el manejo de órdenes"),
+    (0x5A942, 0x5A6CE, "entrada a la tabla de órdenes"),
     (0x59536, 0x59138, "rutina común desde status"),
     (0x5975E, 0x59138, "rutina común desde cmd"),
     (0x59798, 0x595E8, "rama de procesamiento desde cmd"),
@@ -134,6 +149,35 @@ def gree_xip_file_offset(address):
     return address - GREE_211_KM4_XIP + GREE_211_KM4_XIP_FILE_OFFSET
 
 
+def describe_mqtt_callback(data):
+    load = 0x5BB8A
+    instruction, = struct.unpack_from("<H", data, load)
+    if instruction & 0xFF00 != 0x4B00:
+        raise ValueError(f"No se encontró la carga del callback MQTT en {load:#x}")
+    literal = ((load + 4) & ~3) + (instruction & 0xFF) * 4
+    pointer, = struct.unpack_from("<I", data, literal)
+    target = gree_xip_file_offset(pointer & ~1)
+    if literal != 0x5BCBC or not pointer & 1 or target != 0x729B0:
+        raise ValueError("El callback MQTT no apunta a la rutina de aplicación esperada")
+    print(f"  {load:#08x} -> {literal:#08x} -> {target:#08x}  callback MQTT pasado en r3")
+
+
+def describe_ota_signature(data):
+    print("\nSecuencia de actualización de las marcas OTA")
+    for offset in (0x2ED64, 0x2FC00):
+        if thumb_bl_target(data, offset) != GREE_211_OTA_SIGNATURE_ROUTINE:
+            raise ValueError(f"Llamada a la actualización OTA distinta en {offset:#x}")
+        print(f"  {offset:#08x} -> {GREE_211_OTA_SIGNATURE_ROUTINE:#08x}  llamada a la actualización de marcas")
+    for offset, length_load, prefix, description in (
+        (0x2EB76, 0x2EB62, bytes.fromhex("0821"), "escritura de la marca nueva, 8 bytes"),
+        (0x2EBB8, 0x2EBB0, bytes.fromhex("6a460421"), "escritura que invalida la marca anterior, 4 bytes"),
+    ):
+        if (not data.startswith(prefix, length_load)
+                or thumb_bl_target(data, offset) != GREE_211_FLASH_WRITE_VENEER):
+            raise ValueError(f"Secuencia de escritura OTA distinta en {offset:#x}")
+        print(f"  {offset:#08x} -> {GREE_211_FLASH_WRITE_VENEER:#08x}  {description}")
+
+
 def describe_gree_tables(data):
     print("\nTabla de propiedades de Gree (índice / offset de puntero / nombre)")
     for index, name in GREE_211_PROPERTY_INDEXES:
@@ -142,6 +186,25 @@ def describe_gree_tables(data):
         if not data.startswith(name + b"\0", gree_xip_file_offset(pointer)):
             raise ValueError(f"Propiedad Gree distinta de la esperada en el índice {index}")
         print(f"  {index:3d}  {entry:#08x}  {name.decode()}")
+
+    print("\nReferencias en RAM a nombres y valores de propiedades")
+    for offset, register, expected in GREE_211_PROPERTY_LOADS:
+        first, second = struct.unpack_from("<HH", data, offset)
+        if first != 0xF8DF or second >> 12 != register:
+            raise ValueError(f"No se encontró LDR.W literal en {offset:#x}")
+        literal = ((offset + 4) & ~3) + (second & 0xFFF)
+        pointer, = struct.unpack_from("<I", data, literal)
+        if pointer != expected:
+            raise ValueError(f"Referencia de propiedades distinta de la esperada en {offset:#x}")
+        print(f"  {offset:#08x} -> {literal:#08x} -> {pointer:#010x}  r{register}")
+
+    for offset, instruction, description in (
+        (0x59286, bytes.fromhex("25f81900"), "escritura indexada de 16 bits"),
+        (0x594B4, bytes.fromhex("37f81a10"), "lectura indexada de 16 bits"),
+    ):
+        if not data.startswith(instruction, offset):
+            raise ValueError(f"Acceso a propiedades distinto del esperado en {offset:#x}")
+        print(f"  {offset:#08x}  {description}")
 
     print("\nEntradas de la tabla de órdenes (offset de registro / manejador)")
     for entry, name, expected in GREE_211_COMMAND_ENTRIES:
@@ -185,6 +248,7 @@ def describe(data):
         print(f"  Fin exclusivo relativo a la flash si se usa la segunda ranura  {relative_end:#x}")
 
     if sha256 == GREE_211_SHA256:
+        describe_ota_signature(data)
         print("\nPuntos de comprobación UART de esta compilación (offsets de archivo)")
         for offset, signature_hex, evidence in GREE_211_UART_CHECKS:
             signature = bytes.fromhex(signature_hex)
@@ -200,6 +264,7 @@ def describe(data):
             print(f"  {offset:#08x} -> {target:#08x}  {marker.decode()}")
 
         print("\nLlamadas directas del bloque MQTT")
+        describe_mqtt_callback(data)
         for offset, expected, description in GREE_211_MQTT_CALLS:
             target = thumb_bl_target(data, offset)
             if target != expected:
@@ -209,12 +274,49 @@ def describe(data):
         describe_gree_tables(data)
 
 
-def compare_images(stock, candidate):
+def check_ota_layout(stock, candidate, stock_header, candidate_header, stock_sections, sections):
+    _, _, _, stock_start, _, stock_address = stock_header
+    _, _, _, start, end, address = candidate_header
+    if start != stock_start or address != stock_address or end != len(candidate):
+        raise ValueError("La cabecera, el destino o el tamaño externo difieren del esquema del 2.11")
+
+    ota1, ota2 = SDK_4_MIB_ADDRESSES
+    if end - start > ota2 - ota1:
+        raise ValueError("La carga supera la separación teórica entre ranuras OTA")
+
+    stock_layout = [(linked, size == 0) for _, size, linked in stock_sections]
+    layout = [(linked, size == 0) for _, size, linked in sections]
+    if layout != stock_layout:
+        raise ValueError("Secciones, orden o terminador distintos del 2.11 original")
+
+    following_offsets = [offset for offset, _, _ in sections[1:]] + [end]
+    for (offset, size, _), following in zip(sections, following_offsets):
+        gap = candidate[offset + IMAGE_HEADER.size + size:following]
+        if gap.count(0xFF) != len(gap):
+            raise ValueError("La candidata contiene datos fuera de las secciones declaradas")
+
+    for (stock_offset, stock_size, _), (offset, size, _) in zip(stock_sections[:2], sections[:2]):
+        stock_end = stock_offset + IMAGE_HEADER.size + stock_size
+        candidate_end = offset + IMAGE_HEADER.size + size
+        if offset != stock_offset or candidate[offset:candidate_end] != stock[stock_offset:stock_end]:
+            raise ValueError("La candidata modifica una de las dos secciones KM0 del 2.11")
+
+
+def compare_images(stock, candidate, check_layout=False):
     if hashlib.sha256(stock).hexdigest() != GREE_211_SHA256:
         raise ValueError("La comparación requiere el 2.11 de Gree como primer archivo")
 
-    _, _, _, stock_start, stock_end, stock_address = read_ota_header(stock)
-    _, _, _, start, end, address = read_ota_header(candidate)
+    stock_header = read_ota_header(stock)
+    candidate_header = read_ota_header(candidate)
+    _, _, _, stock_start, stock_end, stock_address = stock_header
+    _, _, _, start, end, address = candidate_header
+    stock_sections = list(image_sections(stock, stock_start, stock_end))
+    sections = list(image_sections(candidate, start, end))
+    if len({linked for _, _, linked in sections}) != len(sections):
+        raise ValueError("La candidata repite una dirección enlazada")
+    if check_layout:
+        check_ota_layout(stock, candidate, stock_header, candidate_header, stock_sections, sections)
+        print("\nEstructura OTA comprobada frente al 2.11. El arranque y la recuperación requieren pruebas en placa.")
     print("\nComparación de la imagen candidata con el 2.11 original")
     print(f"SHA-256 candidata  {hashlib.sha256(candidate).hexdigest()}")
     print(f"FlashAddr          {stock_address:#010x} -> {address:#010x}")
@@ -222,9 +324,9 @@ def compare_images(stock, candidate):
 
     candidate_sections = {
         linked: candidate[offset:offset + IMAGE_HEADER.size + size]
-        for offset, size, linked in image_sections(candidate, start, end)
+        for offset, size, linked in sections
     }
-    for offset, size, linked in image_sections(stock, stock_start, stock_end):
+    for offset, size, linked in stock_sections:
         baseline = stock[offset:offset + IMAGE_HEADER.size + size]
         other = candidate_sections.pop(linked, None)
         if other is None:
@@ -241,13 +343,17 @@ def compare_images(stock, candidate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("firmware", type=Path)
-    parser.add_argument("--compare", type=Path, help="Compara otra imagen con el original 2.11")
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--compare", type=Path, help="Compara otra imagen con el original 2.11")
+    comparison.add_argument("--check-ota-layout", type=Path, metavar="IMAGEN",
+                            help="Compara y comprueba la estructura OTA y la conservación de KM0")
     args = parser.parse_args()
     try:
         original = args.firmware.read_bytes()
         describe(original)
-        if args.compare:
-            compare_images(original, args.compare.read_bytes())
+        candidate = args.check_ota_layout or args.compare
+        if candidate:
+            compare_images(original, candidate.read_bytes(), args.check_ota_layout is not None)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Error: {error}\n")
 
