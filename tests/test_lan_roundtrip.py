@@ -41,6 +41,7 @@ class Port(c.Structure):
 class Service(c.Structure):
     _fields_ = [
         ("port", c.POINTER(Port)), ("ip", c.c_uint32), ("mask", c.c_uint32), ("socket", c.c_int),
+        ("socket_epoch", c.c_uint32),
     ]
 
 
