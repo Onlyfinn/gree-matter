@@ -59,6 +59,20 @@ El 2.11 incluye una rutina de gestión de marcas de arranque en `0x02EB40`. Las 
 
 La presencia de dos ranuras OTA no demuestra una vuelta automática tras un fallo de la aplicación. Para una prueba reversible hace falta comprobar en un módulo equivalente la vía de recuperación independiente de la red, confirmar el mapa físico y verificar una copia restaurable que preserve los datos de esta placa. La documentación genérica de Realtek describe un modo de descarga serie. El acceso y los pines de esa vía siguen pendientes para la GRJW05-J8. [Modo de descarga del SDK AmebaD](https://github.com/Ameba-AIoT/ameba-rtos-d#5-downloading-images-to-ameba-d)
 
+### Recuperación del 2.12
+
+Las rutas de actualización del 2.12 llaman a la comprobación de la imagen en `0x03AF54`. Con un resultado positivo, llegan al gestor de marcas en `0x03B124` desde `0x03B352` y `0x03C0D0`. La secuencia original emulada activa primero la marca de la candidata y después invalida los primeros cuatro bytes de la marca anterior. Las operaciones de flash y reinicios se simularon en memoria. Una marca OTA indica cuál es candidata a arrancar. La capacidad de la aplicación para iniciar Wi‑Fi se comprueba después del arranque.
+
+| Prueba | Resultado |
+|---|---|
+| Descarga interrumpida antes de activar la candidata | La imagen anterior siguió siendo la única marcada en ambas direcciones. |
+| 28 cortes en límites de escritura, 14 en cada dirección | En 16 quedó marcada solo la anterior, en 4 quedaron ambas marcadas y en 8 quedó marcada solo la candidata. |
+| Cuatro errores devueltos por la flash | El error en la primera escritura conservó la anterior. Con error en la segunda quedaron ambas marcadas. |
+| Reinicios después de la activación completa, con la candidata sin Wi‑Fi | La política emulada siguió eligiendo la candidata. La marca anterior ya estaba invalidada. |
+| Restauración independiente de la flash virtual | La copia corrupta se rechazó antes de borrar. La copia válida se restauró sector por sector tras interrumpir y repetir la operación. El SHA‑256 completo volvió a coincidir y arrancó la ranura anterior en el modelo, en las dos direcciones. |
+
+La selección de arranque se modela con el comportamiento documentado por Realtek para AmebaD. Cuando las dos marcas son válidas, ese modelo da preferencia a OTA2. Las imágenes de actualización de Gree contienen la aplicación Image2. El cargador Image1 y su configuración real de arranque en esta placa quedan fuera de esas imágenes. El resultado demuestra la secuencia del actualizador de Gree y los resultados de ese modelo de arranque. La recuperación independiente del módulo físico sigue pendiente. [Realtek AN0400, §12.3.2–12.3.3](https://files.seeedstudio.com/products/102110419/Basic%20documents/AN0400%20Ameba-D%20Application%20Note_v3_watermark.pdf#page=99)
+
 ### Cambio del control local entre 2.11 y 2.12
 
 Los catálogos de Gree para Europa, test y KF devuelven el 2.12 para el código `362001068254` y el protocolo `V3.2.M`. Las tres descargas dieron el mismo archivo de 1.056.800 bytes, con suma OTA `0x0633E89E` y SHA‑256 `7bf6e98b043a81a5901b99cd351f2a6472d176189640e7ac39934c09434bb96d`. La rutina del 2.12 que se analiza abajo también genera el identificador de firmware desde los campos `362001068254`, `U-4MWB65VR` y `V2.12` incluidos en la propia imagen. [Catálogo europeo de Gree](http://eu.grih.gree.com/wifiModule/Lastversion?firmwareCode=362001068254) · [Descarga europea](http://eu.grih.gree.com/wifiModule/image/10175/1056800) · [Copia del catálogo de pruebas](http://test.grih.gree.com/wifiModule/image/21809/1056800) · [Copia del catálogo KF](http://kf.grih.gree.com/wifiModule/image/14902/1056800)
@@ -68,10 +82,16 @@ Los catálogos de Gree para Europa, test y KF devuelven el 2.12 para el código 
 | Arranque de comunicación | `0x05BC42` llama al inicializador LAN en `0x05A23A`. | `0x02FA90` comprueba el estado de red y prepara una dirección para el puerto 7000. |
 | Socket UDP | `0x05A278` abre un socket IPv4/UDP y `0x05A2B4` lo enlaza a `0.0.0.0:7000`. | `0x02FAB6` inicializa el descriptor local a `-1`. Antes de entrar al bucle faltan las llamadas equivalentes de apertura y enlace. |
 | Espera inicial | El inicializador devuelve éxito y el descriptor está disponible para recibir. | `0x02FB26` carga el descriptor local y `0x02FB7E` entra en la espera. En los tres estados emulados el descriptor seguía en `-1` y el primer argumento de espera era cero. |
+| Recepción | `0x05A35A` añade el descriptor UDP a `select`. Cuando hay datos, `0x05A434` llama a `recvfrom` y conserva el origen. | Con un descriptor local válido simulado, lo cuenta para el límite de `select`, pero deja su bit fuera del conjunto de lectura. |
+| Respuesta | `0x05AA0C` llama a `sendto` para el transporte local y entrega la respuesta al origen. | El procesador entrega la respuesta a `0x02DB48`. Para el transporte local esta rutina devuelve `-1`. Conserva la escritura por TLS para el transporte de EWPE. |
 
-El cambio determinante está en la inicialización de la escucha UDP de Gree. El 2.12 conserva el número 7000, pero la ruta normal deja el socket sin abrir. El fallo ocurre antes de que la aplicación pueda leer una petición de descubrimiento o comprobar sus credenciales. Las pruebas emularon las instrucciones de cada imagen con la red sustituida por registros de llamadas. El resultado coincide con el silencio en UDP/7000 observado por usuarios del mismo módulo con 2.12 y la recuperación al volver a 2.11. [Reporte del mismo 4MWB65VR](https://github.com/home-assistant/core/issues/176486#issuecomment-5154115030)
+El 2.12 interrumpe el recorrido UDP en las tres etapas. Reabrir el puerto permitiría enlazar la dirección, pero dejaría pendientes la lectura y la salida UDP. Las pruebas emularon las instrucciones de cada imagen con la red sustituida por registros de llamadas. El resultado coincide con el silencio en UDP/7000 observado por usuarios del mismo módulo con 2.12 y la recuperación al volver a 2.11. [Reporte del mismo 4MWB65VR](https://github.com/home-assistant/core/issues/176486#issuecomment-5154115030)
 
-La tabla de órdenes de 2.12 conserva los manejadores `bind`, `status` y `cmd`. Una segunda prueba simuló que ya existía un descriptor UDP local válido. El 2.12 lo cuenta para el límite de `select`, pero el bit correspondiente queda fuera del conjunto de lectura. Para recuperar el control hace falta volver a conectar la recepción UDP con el protocolo original, además de abrir el puerto.
+El procesador original en `0x02EAB0` conserva la autenticación y las órdenes `bind`, `status` y `cmd`. En el emulador, con claves y estado sintéticos, la rutina GCM aceptó una consulta válida y limpió el búfer de salida ante una etiqueta, un mensaje o una clave incorrectos. El procesador completo generó la respuesta de descubrimiento, una lectura de `Pow` y el acuse de `cmd`. Los paquetes alterados se descartaron antes de ejecutar el manejador.
+
+La prueba combinada introduce datagramas en el núcleo C compilado, ejecuta el procesador de paquetes original y entrega las respuestas al extremo UDP original del enlace virtual. El puerto para lwIP compila con y sin filtrado explícito de difusión. Aún hay que conectar el transporte con la tarea y los datos de emparejamiento reales del 2.12, comprobar el alcance de las órdenes admitidas por LAN y validar la concurrencia con EWPE. Un acuse de una orden sintética confirma la respuesta del módulo en el emulador. El encendido físico requiere una prueba con placa interior.
+
+El emisor TLS de 2.12 ejecutó 32 intentos consecutivos al simular un error persistente. El desensamblado de 2.11 muestra una política equivalente. Su coste real depende del tipo de error y de cuánto tarde cada llamada en la placa. El prototipo acota la recepción LAN a un datagrama por turno y conserva el emisor TLS original.
 
 ### Cambios del 2.12 observados en el código
 
@@ -82,12 +102,13 @@ La tabla de órdenes de 2.12 conserva los manejadores `bind`, `status` y `cmd`. 
 Estas pruebas miden comportamiento del firmware y estructura de datos. Quedan fuera de su alcance el consumo, las tasas de reconexión y el rendimiento térmico del equipo.
 
 ```sh
+python3 -m pip install unicorn==2.1.4 pycryptodome
 python3 verify_local_control.py /ruta/al/gree-2.11.bin /ruta/al/gree-2.12.bin
 ```
 
 ## Coexistencia de Matter y EWPE
 
-El objetivo es añadir Matter al 4MWB65VR manteniendo EWPE Smart y el protocolo local del firmware 2.11. El ejemplo de laboratorio comprueba el modelo de dispositivo y los límites de climatización. El binario de fábrica sirve como referencia de comportamiento y estructura.
+El objetivo es añadir Matter al 4MWB65VR sobre la base 2.12 manteniendo EWPE Smart y recuperando el comportamiento local que funcionaba en 2.11. El ejemplo de laboratorio comprueba el modelo de dispositivo y los límites de climatización. Los binarios de fábrica sirven como referencias de comportamiento y estructura.
 
 El análisis estático del 2.11 localizó referencias de instrucciones Thumb a diagnósticos del cliente MQTT. Las direcciones de la tabla son offsets dentro del archivo.
 

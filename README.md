@@ -2,17 +2,30 @@
 
 Estamos creando un firmware personalizado para el módulo Wi‑Fi original Gree GRJW05-J8 / 4MWB65VR. La primera versión busca recuperar el control local en la base 2.12 y conservar EWPE Smart, el emparejamiento, la configuración Wi‑Fi y el mando. El siguiente objetivo es incorporar Matter nativo sobre Wi‑Fi. [Análisis de coexistencia](IDENTIFICACION.md#coexistencia-de-matter-y-ewpe)
 
-**Project status (English).** We are building custom firmware for the original Gree 4MWB65VR. The first target is to restore LAN control on stock 2.12 while preserving EWPE Smart. Native Matter is a separate milestone. The first LAN prototype compiles for Cortex‑M33 and has host tests. Bootable firmware and hardware validation are pending. [Community discussion](https://www.reddit.com/r/embedded/comments/1yd2u2h/can_anyone_confirm_the_flash_and_uart_connector/)
+**Project status (English).** We are building custom firmware for the original Gree 4MWB65VR. The first target is to restore LAN control on stock 2.12 while preserving EWPE Smart. The LAN prototype compiles for Cortex‑M33 and exchanges discovery, status and command replies with the original 2.12 application code in emulation. Native integration with the stock task, a bootable image, hardware validation and native Matter are pending. [Community discussion](https://www.reddit.com/r/embedded/comments/1yd2u2h/can_anyone_confirm_the_flash_and_uart_connector/)
 
 ## Primer prototipo de control local para 2.12
 
-`src/gree_lan_212.c` gestiona un socket UDP independiente en el puerto 7000 y en la dirección IPv4 de la interfaz local. Acepta tráfico de la misma subred y entrega la petición al adaptador del protocolo original, que deberá aplicar la política de autenticación y emparejamiento. El servicio requiere que ese adaptador esté operativo y cierra su socket si pierde la interfaz o el adaptador deja de estar disponible.
+`src/gree_lan_212.c` gestiona un socket UDP independiente en el puerto 7000 y en la dirección IPv4 de la interfaz local. Cada llamada a `gree_lan_212_poll` lee como máximo un datagrama y devuelve la respuesta a su IP y puerto de origen. El puerto para lwIP usa recepción no bloqueante. El servicio descarta datagramas truncados y orígenes ajenos a la subred, y cierra su socket si pierde la interfaz o el verificador deja de estar disponible.
 
-El módulo compila para Cortex‑M33. La prueba en el ordenador cubre el enlace a una interfaz, los cambios de dirección, el rechazo de tráfico externo y de peticiones que el adaptador simulado declara inválidas, y el cierre del descriptor tras un fallo. La integración con el verificador de paquetes original del 2.12 sigue pendiente. [Evidencia de la ruta UDP y del 2.12](IDENTIFICACION.md#cambio-del-control-local-entre-211-y-212)
+El módulo y el puerto para lwIP compilan para Cortex‑M33. En el enlace virtual, el núcleo C recibió paquetes completos y el procesador original de 2.12 generó una respuesta de descubrimiento, una lectura de `Pow` y el acuse de una orden sintética de encendido. El cliente verificó el cifrado y recibió las tres respuestas en su puerto de origen. Los datagramas truncados, de otra subred o con una etiqueta de autenticación alterada quedaron sin respuesta.
+
+La prueba ARM ejecuta el adaptador y el procesador original dentro del mismo Cortex‑M33 emulado. Comprueba la llamada directa y el regreso al cliente UDP. La integración con `select()` conserva el descriptor de EWPE y descarta eventos pendientes de una instancia anterior del socket, incluso cuando lwIP reutiliza el número. [Reanudar las pruebas desde WSL](WSL.md)
+
+El puerto para lwIP aún requiere el enlace con la tarea original y su contexto real de emparejamiento en una imagen arrancable. La simulación modela funciones de ROM, radio, memoria y criptografía que quedan fuera de la aplicación OTA. Quedan por validar un emparejamiento nuevo, los efectos en la placa interior y la coexistencia con EWPE en el módulo. [Evidencia de la ruta UDP y del 2.12](IDENTIFICACION.md#cambio-del-control-local-entre-211-y-212)
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -I src src/gree_lan_212.c tests/test_lan_212.c -o test_lan_212
 ./test_lan_212
+```
+
+Prueba de ida y vuelta con una biblioteca nativa del núcleo C en Linux. En Windows se usa su DLL equivalente. Los dos ensayos requieren Unicorn y PyCryptodome.
+
+```sh
+python3 -m pip install unicorn==2.1.4 pycryptodome
+python3 verify_local_control.py /ruta/al/gree-2.11.bin /ruta/al/gree-2.12.bin
+cc -std=c11 -Wall -Wextra -Werror -fPIC -shared -I src src/gree_lan_212.c -o libgree_lan_212.so
+PYTHONPATH=. python3 tests/test_lan_roundtrip.py /ruta/al/gree-2.12.bin ./libgree_lan_212.so
 ```
 
 ## Identificación
@@ -23,7 +36,7 @@ El análisis del 2.11 confirma la plataforma **Realtek AmebaD** e identifica las
 
 ## Ejemplo Matter de laboratorio
 
-El código adapta el ejemplo oficial **Room Air Conditioner** (`0x0072`) de Realtek para la familia AmebaD. Sirve para probar el modelo Matter y el manejo de órdenes. Una integración con el 2.11 reutilizaría las rutinas Gree que ya mantienen el estado y acceden a la placa interior. El ejemplo lleva las reglas de apagado, Frío, Calor y consigna de **16–30 °C** en pasos enteros. El modo antihielo que anuncie la placa impide tratar los 8 °C como consigna normal. [Soporte Matter de Realtek](https://github.com/Ameba-AIoT/ameba-rtos-matter) · [Ejemplo Room Air Conditioner](https://github.com/Ameba-AIoT/ameba-rtos-matter/tree/release/v1.4.2/examples/room_air_conditioner)
+El código adapta el ejemplo oficial **Room Air Conditioner** (`0x0072`) de Realtek para la familia AmebaD. Sirve para probar el modelo Matter y el manejo de órdenes. La integración prevista sobre 2.12 reutilizaría las rutinas Gree que mantienen el estado y acceden a la placa interior. El ejemplo lleva las reglas de apagado, Frío, Calor y consigna de **16–30 °C** en pasos enteros. El modo antihielo que anuncie la placa impide tratar los 8 °C como consigna normal. [Soporte Matter de Realtek](https://github.com/Ameba-AIoT/ameba-rtos-matter) · [Ejemplo Room Air Conditioner](https://github.com/Ameba-AIoT/ameba-rtos-matter/tree/release/v1.4.2/examples/room_air_conditioner)
 
 - `src/gree_climate.c` valida cada orden contra el estado leído del equipo.
 - `src/gree_uart_frame.c` valida sin hardware la envoltura serie `7E 7E`, la longitud y la suma de control observadas en el 2.11.
@@ -74,7 +87,13 @@ El proyecto carece de un binario de arranque para el Gree. La investigación y l
 
 ## Recuperación y comprobación OTA
 
-El 2.11 contiene una rutina que escribe la marca de arranque de la imagen nueva y después invalida la de la ranura anterior. El descenso remoto desde el 2.12 funcionó con el módulo operativo y conectado a la nube. El ensayo de una imagen modificada requiere una vía de recuperación comprobada que funcione aunque el módulo quede sin red. [Evidencia de la rutina y estado de recuperación](IDENTIFICACION.md#recuperación-del-211)
+El 2.11 y el 2.12 escriben la marca de arranque de la imagen nueva y después invalidan la de la ranura anterior. En el 2.12 se ejecutó esa rutina original con flash virtual y se simularon cortes en las dos escrituras. Tras activar la candidata, los reinicios simulados no vuelven a la versión previa si la nueva aplicación queda sin Wi‑Fi. Una copia íntegra se pudo restaurar por una vía independiente simulada, incluso después de interrumpir y reanudar la restauración. El arranque del módulo instalado y su vía física de recuperación siguen sin verificarse.
+
+```sh
+python3 verify_ota_recovery.py /ruta/al/gree-2.11.bin /ruta/al/gree-2.12.bin
+```
+
+[Resultados de recuperación del 2.12](IDENTIFICACION.md#recuperación-del-212)
 
 El analizador compara archivos locales. El modo estructural comprueba formato, destino, límites teóricos, secciones y conservación de KM0 para una candidata que siga el esquema del 2.11.
 
@@ -82,7 +101,7 @@ El analizador compara archivos locales. El modo estructural comprueba formato, d
 python3 analyze_ota.py /ruta/al/362001068254-v2.11.bin --check-ota-layout /ruta/a/candidata.bin
 ```
 
-La comparación emulada del 2.11 y el 2.12 muestra que el 2.12 conserva el puerto 7000 en la estructura de dirección, pero la inicialización deja cerrado el socket UDP local. [Comparación reproducible](IDENTIFICACION.md#cambio-del-control-local-entre-211-y-212)
+La comparación emulada del 2.11 y el 2.12 identifica tres cambios necesarios para recuperar el acceso local. El 2.12 deja cerrado el socket del puerto 7000, omite ese descriptor en la espera y carece de una salida UDP para la respuesta que ya ha generado. [Comparación reproducible](IDENTIFICACION.md#cambio-del-control-local-entre-211-y-212)
 
 ## Firmware original de referencia
 

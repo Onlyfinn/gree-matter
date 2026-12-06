@@ -15,8 +15,10 @@ bool gree_lan_212_init(GreeLan212 *service, const GreeLan212Port *port)
 void gree_lan_212_stop(GreeLan212 *service)
 {
     if (service->socket >= 0) {
-        service->port->close_udp(service->port->context, service->socket);
+        const int socket = service->socket;
         service->socket = -1;
+        ++service->socket_epoch;
+        service->port->close_udp(service->port->context, socket);
     }
 }
 
@@ -71,4 +73,40 @@ bool gree_lan_212_receive(GreeLan212 *service, uint32_t peer, uint16_t port,
     }
     return written == 0 ||
         adapter->send_udp(adapter->context, service->socket, peer, port, reply, written);
+}
+
+GreeLan212PollResult gree_lan_212_poll(GreeLan212 *service, uint8_t *request, size_t request_capacity,
+                                     uint8_t *reply, size_t reply_capacity)
+{
+    const GreeLan212Port *adapter = service->port;
+    if (service->socket < 0 || !adapter->receive_udp ||
+        !request || request_capacity == 0 || !reply || reply_capacity == 0) {
+        return GREE_LAN_212_POLL_STOPPED;
+    }
+
+    if (request_capacity > GREE_LAN_212_MAX_DATAGRAM) {
+        request_capacity = GREE_LAN_212_MAX_DATAGRAM;
+    }
+    size_t length = 0;
+    uint32_t peer = 0;
+    uint16_t peer_port = 0;
+    const GreeLan212UdpResult result = adapter->receive_udp(adapter->context, service->socket,
+                                                           request, request_capacity, &length,
+                                                           &peer, &peer_port);
+    switch (result) {
+    case GREE_LAN_212_UDP_EMPTY:
+        return GREE_LAN_212_POLL_IDLE;
+    case GREE_LAN_212_UDP_DATAGRAM:
+        if (length <= request_capacity &&
+            gree_lan_212_receive(service, peer, peer_port, request, length, reply, reply_capacity)) {
+            return GREE_LAN_212_POLL_HANDLED;
+        }
+        return GREE_LAN_212_POLL_DROPPED;
+    case GREE_LAN_212_UDP_DROPPED:
+        return GREE_LAN_212_POLL_DROPPED;
+    case GREE_LAN_212_UDP_FAILED:
+        break;
+    }
+    gree_lan_212_stop(service);
+    return GREE_LAN_212_POLL_STOPPED;
 }
