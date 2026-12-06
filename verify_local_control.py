@@ -383,21 +383,17 @@ def hook_discovery_peripherals(cpu):
         hook_address(cpu, address, handler)
 
 
-def dispatch_packet(image, request, peer):
-    """Run the original 2.12 handler with a disposable key and synthetic state."""
+def prepare_stock_packet_cpu(image, *, discovery):
+    """Prepare a fresh 2.12 packet handler with a disposable key and synthetic state."""
     cpu = new_stock_cpu(image)
     hook_aes_rom(cpu)
     context = RAM + 0x10000
-    record = RAM + 0x3100
-    packet = RAM + 0x3300
     cpu.mem_map(context, 0x4000)
     cpu.mem_map(RAM + 0x5000, 0x1000)
     cpu.mem_write(context + 0x1D4, TEST_KEY)
     cpu.mem_write(context + 0x1E8, b"\x06")
     cpu.mem_write(0x10023008, b"\x02")
-    cpu.mem_write(record, struct.pack("<II", 1, packet) + peer + bytes(8))
-    cpu.mem_write(packet, request + b"\0")
-    if request == SCAN:
+    if discovery:
         legacy_key = context + 0x3000
         cpu.mem_write(legacy_key, TEST_KEY)
         cpu.mem_write(0x10020414, struct.pack("<I", legacy_key))
@@ -419,6 +415,16 @@ def dispatch_packet(image, request, peer):
         address = new_address(offset)
         cpu.hook_add(UC_HOOK_CODE, lambda _c, _a, _s, o: path.append(o), offset,
                      begin=address, end=address)
+    return cpu, context, path
+
+
+def dispatch_packet(image, request, peer):
+    """Run the original 2.12 handler with a disposable key and synthetic state."""
+    cpu, context, path = prepare_stock_packet_cpu(image, discovery=request == SCAN)
+    record = RAM + 0x3100
+    packet = RAM + 0x3300
+    cpu.mem_write(record, struct.pack("<II", 1, packet) + peer + bytes(8))
+    cpu.mem_write(packet, request + b"\0")
     for register, value in ((UC_ARM_REG_R0, context), (UC_ARM_REG_R1, record),
                             (UC_ARM_REG_SP, RAM + 0x4FF8), (UC_ARM_REG_LR, RETURN_ADDRESS | 1)):
         cpu.reg_write(register, value)

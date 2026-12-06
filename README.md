@@ -10,6 +10,8 @@ Estamos creando un firmware personalizado para el módulo Wi‑Fi original Gree 
 
 El módulo y el puerto para lwIP compilan para Cortex‑M33. En el enlace virtual, el núcleo C recibió paquetes completos y el procesador original de 2.12 generó una respuesta de descubrimiento, una lectura de `Pow` y el acuse de una orden sintética de encendido. El cliente verificó el cifrado y recibió las tres respuestas en su puerto de origen. Los datagramas truncados, de otra subred o con una etiqueta de autenticación alterada quedaron sin respuesta.
 
+La prueba ARM ejecuta el adaptador y el procesador original dentro del mismo Cortex‑M33 emulado. Comprueba la llamada directa y el regreso al cliente UDP. La integración con `select()` conserva el descriptor de EWPE y descarta eventos pendientes de una instancia anterior del socket, incluso cuando lwIP reutiliza el número. [Reanudar las pruebas desde WSL](WSL.md)
+
 El puerto para lwIP aún requiere el enlace con la tarea original y su contexto real de emparejamiento en una imagen arrancable. La simulación modela funciones de ROM, radio, memoria y criptografía que quedan fuera de la aplicación OTA. Quedan por validar un emparejamiento nuevo, los efectos en la placa interior y la coexistencia con EWPE en el módulo. [Evidencia de la ruta UDP y del 2.12](IDENTIFICACION.md#cambio-del-control-local-entre-211-y-212)
 
 ```sh
