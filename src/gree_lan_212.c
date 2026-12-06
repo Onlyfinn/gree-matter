@@ -15,8 +15,10 @@ bool gree_lan_212_init(GreeLan212 *service, const GreeLan212Port *port)
 void gree_lan_212_stop(GreeLan212 *service)
 {
     if (service->socket >= 0) {
-        service->port->close_udp(service->port->context, service->socket);
+        const int socket = service->socket;
         service->socket = -1;
+        ++service->socket_epoch;
+        service->port->close_udp(service->port->context, socket);
     }
 }
 

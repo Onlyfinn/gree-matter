@@ -100,3 +100,26 @@ void gree_lan_212_use_lwip(GreeLan212Port *port)
     port->receive_udp = receive_udp;
     port->send_udp = send_udp;
 }
+
+#if LWIP_SOCKET_SELECT
+GreeLan212Watch gree_lan_212_lwip_watch(const GreeLan212 *service, fd_set *readfds, int *nfds)
+{
+    const int fd = service->socket;
+    if (fd < LWIP_SOCKET_OFFSET || fd >= LWIP_SELECT_MAXNFDS) {
+        return (GreeLan212Watch) {.socket = -1};
+    }
+
+    FD_SET(fd, readfds);
+    if (fd >= *nfds) {
+        *nfds = fd + 1;
+    }
+    return (GreeLan212Watch) {.socket = fd, .epoch = service->socket_epoch};
+}
+
+bool gree_lan_212_lwip_readable(const GreeLan212 *service, GreeLan212Watch watch,
+                                const fd_set *readfds, int select_result)
+{
+    return select_result > 0 && watch.socket >= 0 && watch.socket == service->socket &&
+        watch.epoch == service->socket_epoch && FD_ISSET(watch.socket, readfds);
+}
+#endif

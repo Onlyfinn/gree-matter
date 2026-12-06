@@ -32,8 +32,9 @@ typedef struct {
     bool (*send_udp)(void *context, int socket, uint32_t ip, uint16_t port,
                      const uint8_t *reply, size_t length);
     /*
-     * The stock protocol adapter authenticates, applies pairing policy and
-     * handles the request. Return false for a rejected or invalid packet.
+     * The stock protocol adapter applies the existing LAN pairing and
+     * authorization rules before handling the request. Return false for a
+     * rejected or invalid packet.
      * A successful call can set reply length to zero for a one-way request.
      */
     bool (*handle_stock_packet)(void *context, uint32_t peer, uint16_t port,
@@ -50,6 +51,7 @@ typedef struct {
     uint32_t ip;
     uint32_t mask;
     int socket;
+    uint32_t socket_epoch;
 } GreeLan212;
 
 /* Use one task and pass only complete datagrams to the service. */
