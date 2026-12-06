@@ -14,6 +14,7 @@ FLASH_BASE = 0x08000000
 SDK_4_MIB_ADDRESSES = (0x08006000, 0x08206000)
 SECTOR_SIZE = 0x1000
 GREE_211_SHA256 = "40f85264c8f450acd9e329a25fb9731b89940aa20cc38bd085c764495b5edf27"
+GREE_212_SHA256 = "7bf6e98b043a81a5901b99cd351f2a6472d176189640e7ac39934c09434bb96d"
 GREE_211_UART_CHECKS = (
     (0x7027C, "02234ff496520821204600f027f8", "4800 baudios, ocho bits, paridad 2"),
     (0x84E00, "2222212120460ff08fff", "pines 0x21 y 0x22"),
@@ -40,8 +41,17 @@ GREE_211_MQTT_CALLS = (
 )
 GREE_211_KM4_XIP = 0x0E000020
 GREE_211_KM4_XIP_FILE_OFFSET = 0x13040
+GREE_211_KM4_RAM = 0x10005000
+GREE_211_KM4_RAM_FILE_OFFSET = 0xE3144
 GREE_211_OTA_SIGNATURE_ROUTINE = 0x2EB40
 GREE_211_FLASH_WRITE_VENEER = 0x2E524
+GREE_211_NETWORK_STATUS = 0x55E46
+GREE_211_DHCP_RESULT = 0x1001DAAC
+GREE_211_SOCKET = 0x3C964
+GREE_211_SOCKET_IMPL = 0x100119FE
+GREE_211_ETHERNET_INPUT = 0x1000F2B8
+GREE_211_NETIF_INIT = 0x1000F4D6
+GREE_211_NETIF_LINK_OUTPUT = 0x1000F3F8
 GREE_211_PROPERTY_TABLE = 0xFACAC
 GREE_211_PROPERTY_INDEXES = (
     (0, b"Pow"),
@@ -178,6 +188,51 @@ def describe_ota_signature(data):
         print(f"  {offset:#08x} -> {GREE_211_FLASH_WRITE_VENEER:#08x}  {description}")
 
 
+def describe_network(data):
+    print("\nRutas de red del 2.11 original")
+    for offset, expected, description in (
+        (0x5BC30, GREE_211_NETWORK_STATUS, "consulta previa al bucle de servicios Gree"),
+        (0x55E4A, 0x1C308, "consulta del estado IP de la interfaz principal"),
+        (0x5BC42, 0x5A23A, "inicio del listener local"),
+    ):
+        if thumb_bl_target(data, offset) != expected:
+            raise ValueError(f"Llamada de red distinta de la esperada en {offset:#x}")
+        print(f"  {offset:#08x} -> {expected:#08x}  {description}")
+
+    ram_base = GREE_211_KM4_RAM_FILE_OFFSET - GREE_211_KM4_RAM
+    for offset, expected, description in (
+        (GREE_211_SOCKET, bytes.fromhex("eef7ceb9"), "entrada de socket usada por Gree"),
+        (0x2AD08, struct.pack("<I", GREE_211_SOCKET_IMPL | 1), "puntero Thumb al código de sockets en RAM"),
+        (GREE_211_SOCKET_IMPL + ram_base + 2, bytes.fromhex("1046"), "el protocolo sustituye al dominio del socket"),
+        (GREE_211_ETHERNET_INPUT + ram_base + 0x46, bytes.fromhex("082e06d0b6f5c16f14d0b6f5565f21d041e0"),
+         "selección del receptor por EtherType"),
+        (GREE_211_NETIF_INIT + ram_base + 8, bytes.fromhex("8261"), "escritura del callback de transmisión"),
+        (0x1000F52C + ram_base, struct.pack("<I", GREE_211_NETIF_LINK_OUTPUT | 1),
+         "puntero al transmisor de tramas del firmware original"),
+        (0x1D798, struct.pack("<I", GREE_211_DHCP_RESULT), "palabra de estado escrita tras la asignación DHCP"),
+        (0x5A252, bytes.fromhex("41f65830"), "puerto UDP local 7000"),
+    ):
+        if not data.startswith(expected, offset):
+            raise ValueError(f"Secuencia de red distinta de la esperada en {offset:#x}")
+        print(f"  {offset:#08x}  {description}")
+
+
+def describe_gree_212_network(data):
+    print("\nRutas de red del 2.12 original")
+    for offset, expected, description in (
+        (0x2FAB6, bytes.fromhex("c4f8ec31"), "inicializa el descriptor local a -1"),
+        (0x2FAE0, bytes.fromhex("41f65830"), "7000 sigue en la estructura de dirección"),
+        (0x2FB26, bytes.fromhex("d4f8ecb1"), "lee el descriptor local en el bucle"),
+        (0x2FB74, bytes.fromhex("0bf10100"), "calcula el número de descriptores"),
+    ):
+        if not data.startswith(expected, offset):
+            raise ValueError(f"Secuencia de red del 2.12 distinta en {offset:#x}")
+        print(f"  {offset:#08x}  {description}")
+    if thumb_bl_target(data, 0x2FB7E) != 0x31ECC:
+        raise ValueError("Llamada de espera del 2.12 distinta de la esperada")
+    print("  0x02fb7e -> 0x031ecc  entrada de espera de descriptores")
+
+
 def describe_gree_tables(data):
     print("\nTabla de propiedades de Gree (índice / offset de puntero / nombre)")
     for index, name in GREE_211_PROPERTY_INDEXES:
@@ -271,7 +326,10 @@ def describe(data):
                 raise ValueError(f"Llamada MQTT distinta de la esperada en {offset:#x}")
             print(f"  {offset:#08x} -> {target:#08x}  {description}")
 
+        describe_network(data)
         describe_gree_tables(data)
+    elif sha256 == GREE_212_SHA256:
+        describe_gree_212_network(data)
 
 
 def check_ota_layout(stock, candidate, stock_header, candidate_header, stock_sections, sections):

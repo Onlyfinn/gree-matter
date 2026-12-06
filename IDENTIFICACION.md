@@ -14,6 +14,8 @@ El RTL8721CSM se documenta con **4 MiB de PSRAM** y **512 KiB de SRAM**. El bina
 
 Realtek incluye el RTL8721CSM por nombre en la documentación de su SDK Matter para AmebaD. Eso respalda usar esta familia para el prototipo. Su soporte en el SDK no determina la compatibilidad con la placa Gree. [SDK Matter de Realtek para AmebaD](https://github.com/Ameba-AIoT/ambd_matter#knowledge-about-amebad-demo-board)
 
+Para el desarrollo en el ordenador se adopta el perfil **GRJW05-J8 / RTL8721CSM con mapa OTA de 4 MiB**. La familia 4MWB65VR y la versión 2.11 vienen de la consulta local. La variante de silicio y la capacidad física de la flash se deducen del binario y la documentación pública.
+
 ## Ingeniería inversa publicada
 
 - **Firmware del 4MWB65VR.** cmroche examinó el código `362001068254` en 2.10 y 2.11. El SHA‑256 que publica para el 2.11 coincide con el de la copia que analizamos. Documenta el procesamiento de consultas de estado por UDP en ambas versiones, las entradas para temperaturas de exterior, evaporador y compresor y la lectura de `FaultDisplay`. Para 2.12 documenta evidencia limitada al servicio en la nube o a un manejador compartido. Los resultados del análisis están publicados en las incidencias, que describen el material de investigación revisado en privado. [Temperaturas](https://github.com/cmroche/greeclimate/issues/264) · [Diagnóstico de errores](https://github.com/cmroche/greeclimate/issues/266)
@@ -57,6 +59,32 @@ El 2.11 incluye una rutina de gestión de marcas de arranque en `0x02EB40`. Las 
 
 La presencia de dos ranuras OTA no demuestra una vuelta automática tras un fallo de la aplicación. Para una prueba reversible hace falta comprobar en un módulo equivalente la vía de recuperación independiente de la red, confirmar el mapa físico y verificar una copia restaurable que preserve los datos de esta placa. La documentación genérica de Realtek describe un modo de descarga serie. El acceso y los pines de esa vía siguen pendientes para la GRJW05-J8. [Modo de descarga del SDK AmebaD](https://github.com/Ameba-AIoT/ameba-rtos-d#5-downloading-images-to-ameba-d)
 
+### Cambio del control local entre 2.11 y 2.12
+
+Los catálogos de Gree para Europa, test y KF devuelven el 2.12 para el código `362001068254` y el protocolo `V3.2.M`. Las tres descargas dieron el mismo archivo de 1.056.800 bytes, con suma OTA `0x0633E89E` y SHA‑256 `7bf6e98b043a81a5901b99cd351f2a6472d176189640e7ac39934c09434bb96d`. La rutina del 2.12 que se analiza abajo también genera el identificador de firmware desde los campos `362001068254`, `U-4MWB65VR` y `V2.12` incluidos en la propia imagen. [Catálogo europeo de Gree](http://eu.grih.gree.com/wifiModule/Lastversion?firmwareCode=362001068254) · [Descarga europea](http://eu.grih.gree.com/wifiModule/image/10175/1056800) · [Copia del catálogo de pruebas](http://test.grih.gree.com/wifiModule/image/21809/1056800) · [Copia del catálogo KF](http://kf.grih.gree.com/wifiModule/image/14902/1056800)
+
+| Etapa | 2.11 | 2.12 |
+|---|---|---|
+| Arranque de comunicación | `0x05BC42` llama al inicializador LAN en `0x05A23A`. | `0x02FA90` comprueba el estado de red y prepara una dirección para el puerto 7000. |
+| Socket UDP | `0x05A278` abre un socket IPv4/UDP y `0x05A2B4` lo enlaza a `0.0.0.0:7000`. | `0x02FAB6` inicializa el descriptor local a `-1`. Antes de entrar al bucle faltan las llamadas equivalentes de apertura y enlace. |
+| Espera inicial | El inicializador devuelve éxito y el descriptor está disponible para recibir. | `0x02FB26` carga el descriptor local y `0x02FB7E` entra en la espera. En los tres estados emulados el descriptor seguía en `-1` y el primer argumento de espera era cero. |
+
+El cambio determinante está en la inicialización de la escucha UDP de Gree. El 2.12 conserva el número 7000, pero la ruta normal deja el socket sin abrir. El fallo ocurre antes de que la aplicación pueda leer una petición de descubrimiento o comprobar sus credenciales. Las pruebas emularon las instrucciones de cada imagen con la red sustituida por registros de llamadas. El resultado coincide con el silencio en UDP/7000 observado por usuarios del mismo módulo con 2.12 y la recuperación al volver a 2.11. [Reporte del mismo 4MWB65VR](https://github.com/home-assistant/core/issues/176486#issuecomment-5154115030)
+
+La tabla de órdenes de 2.12 conserva los manejadores `bind`, `status` y `cmd`. Una segunda prueba simuló que ya existía un descriptor UDP local válido. El 2.12 lo cuenta para el límite de `select`, pero el bit correspondiente queda fuera del conjunto de lectura. Para recuperar el control hace falta volver a conectar la recepción UDP con el protocolo original, además de abrir el puerto.
+
+### Cambios del 2.12 observados en el código
+
+1. **Control explícito del pitido.** El 2.11 ya tiene `Buzzer_ON_OFF`. El 2.12 añade el campo `BuzzerCtrl` y código que interpreta su valor. Al ejecutar el fragmento original en el emulador, el indicador en RAM se apagó con cero y se encendió con un valor distinto de cero. La prueba llega hasta la lógica del módulo Wi‑Fi.
+2. **Nuevo manejador `freqCount`.** La tabla del 2.12 registra esta orden en `0x10011C`. Con entradas sintéticas, su código activó un indicador a partir de `SendFreq` y guardó los valores de `FreqTime` y `DRTime` en RAM. La prueba sustituyó únicamente el análisis inicial de campos y la comparación de cadenas. Queda por determinar cómo los usa la placa interior.
+3. **Campos nuevos de gestión energética.** Doce entradas que antes apuntaban al nombre reservado `NoD` o a otra etiqueta exponen ahora nombres de respuesta a la demanda y reducción automática de potencia, entre ellos `DRLevel`, `MaxTempRise`, `DRState`, `AutoPowReduce` y `PowReduceGear`. Es un cambio de la tabla de propiedades. Aún no se ha verificado su efecto físico ni su disponibilidad en todas las unidades con este módulo.
+
+Estas pruebas miden comportamiento del firmware y estructura de datos. Quedan fuera de su alcance el consumo, las tasas de reconexión y el rendimiento térmico del equipo.
+
+```sh
+python3 verify_local_control.py /ruta/al/gree-2.11.bin /ruta/al/gree-2.12.bin
+```
+
 ## Coexistencia de Matter y EWPE
 
 El objetivo es añadir Matter al 4MWB65VR manteniendo EWPE Smart y el protocolo local del firmware 2.11. El ejemplo de laboratorio comprueba el modelo de dispositivo y los límites de climatización. El binario de fábrica sirve como referencia de comportamiento y estructura.
@@ -87,7 +115,15 @@ Una rama de `cmd` pasa por `0x0595E8` y `0x058182` hasta `0x06F90E`. Este constr
 
 El prototipo pasa solo `Pow`, `Mod` y `SetTem` a un controlador simulado, que comprueba la revisión antes de aceptar los cambios. La consigna requiere confirmar el formato de grados Celsius enteros. El siguiente paso es identificar la operación original que verifica, encola y confirma el cambio para conectar el prototipo en ese punto. [Propiedades y unidades del protocolo Gree](https://github.com/tomikaa87/gree-remote/blob/master/README.md)
 
-El archivo también lleva referencias a GATT, LwIP, mbedTLS y almacenamiento FTL. La presencia de esas referencias informa el análisis. Quedan por verificar la secuencia completa de conexión y reconexión de EWPE, el estado de IPv6 que expone esta compilación y el presupuesto de RAM en funcionamiento. El SDK de Matter para AmebaD habilita soporte de rutas IPv6 en LwIP y aplica su propia configuración TLS. Antes de compilar ambos servicios juntos se debe confirmar que Matter no altera el comportamiento que usa EWPE. [Configuración del SDK AmebaD](https://github.com/Ameba-AIoT/ameba-rtos-matter/blob/26c1933f24a8d5698ddd847b0c23034328aa1db2/project/amebad/Makefile.include.matter)
+### Wi‑Fi e IPv6
+
+En `0x05BC30` el bucle de servicios de Gree consulta una rutina que depende del estado IPv4 de la interfaz principal. La ruta DHCP escribe cero en la palabra compartida tras obtener una dirección y un código diferente si recurre a la configuración estática tras un fallo. La emulación corroboró que la comprobación devuelve verdadero con el valor cero. El arranque del listener local desde `0x05BC42` configura UDP IPv4 en el puerto 7000.
+
+La entrada de sockets de Gree en `0x03C964` lleva al código en RAM `0x100119FE`. En el emulador, las solicitudes TCP y UDP para `AF_INET` y `AF_INET6` llegaron al asignador con los mismos tipos IPv4 `0x10` y `0x20`. Las pruebas de recepción en `0x1000F2B8` enviaron los casos IPv4 y ARP a sus manejadores y descartaron los casos IPv6 unicast y multicast. El descriptor de socket de prueba y los manejadores de recepción eran sustitutos del emulador. [Tipos en lwIP](https://github.com/lwip-tcpip/lwip/blob/master/src/include/lwip/api.h#L89)
+
+El inicializador de interfaz en `0x1000F4D6` instala el transmisor original de tramas en el desplazamiento `0x18`. Ese transmisor entregó tramas sintéticas IPv4 e IPv6 sin modificar al punto de entrada del controlador de radio interceptado en `0x1000F56A`. Es una prueba del camino de salida en software. El intercambio físico, la recepción multicast y el ahorro de energía Wi‑Fi requieren comprobaciones del controlador real.
+
+Una adaptación que conserve EWPE puede mantener la ruta IPv4 del 2.11 y estudiar una entrada separada para el EtherType IPv6, con su propio estado y la misma interfaz Wi‑Fi. Los paquetes IPv4 y ARP seguirían entrando en la ruta original. El código de Gree usa desplazamientos fijos y separa dos interfaces en pasos de 64 bytes. La estructura `netif` de lwIP añade campos de IPv6 antes de las funciones de entrada y salida, por lo que sustituir directamente esa estructura rompería los accesos del binario original. El siguiente paso es comprobar si puede desviarse solo la recepción IPv6 y conservar el ciclo de vida de los búferes y del enlace. [Estructura netif de lwIP](https://github.com/lwip-tcpip/lwip/blob/master/src/include/lwip/netif.h#L248) · [Configuración del SDK AmebaD](https://github.com/Ameba-AIoT/ameba-rtos-matter/blob/26c1933f24a8d5698ddd847b0c23034328aa1db2/project/amebad/Makefile.include.matter)
 
 La integración se plantearía como un servicio separado dentro del mismo firmware. Arrancaría tras la conexión Wi‑Fi de fábrica, usaría el alta Matter por la red IP existente cuando el controlador la admita y pasaría las órdenes de climatización por la misma lógica Gree. La lógica original tendría el control del enlace UART y de las reconexiones. Matter necesitaría almacenamiento propio para sus credenciales y una ventana de alta que se pueda cerrar sin desconectar EWPE. [Alta por la red IP en Connected Home over IP](https://github.com/project-chip/connectedhomeip/blob/master/docs/development_controllers/chip-tool/chip_tool_guide.md#commissioning-into-a-network-over-ip)
 
@@ -96,7 +132,7 @@ La separación entre las dos direcciones OTA es de 2 MiB. La carga original ocup
 ### Pruebas necesarias para una imagen instalable
 
 1. Identificar la operación original que tramita y confirma el cambio y comprobar cómo mantiene el estado coherente entre mando, LAN y EWPE.
-2. Confirmar la referencia y el mapa de flash de esta placa, las regiones de fábrica y una vía de recuperación al 2.11. Medir flash y RAM con una compilación completa que conserve la aplicación original.
+2. Desarrollar con el perfil inferido y medir flash y RAM con una compilación que conserve la aplicación original. Antes de un ensayo físico queda pendiente demostrar una vía de recuperación al 2.11 que preserve los datos de fábrica.
 3. En una placa equivalente, verificar arranque, alta de Matter con el Wi‑Fi existente y órdenes en ambos sentidos durante una misma sesión con EWPE. Comprobar la reconexión tras reinicio y pérdida de red, y el retorno al 2.11 con la configuración conservada.
 
 El trabajo actual cubre análisis de la OTA, seguimiento estático de las rutas y pruebas aisladas de software. Las referencias públicas aportan pruebas de Gree+ con el 2.11 en otras unidades. [Pruebas públicas con el 2.11](https://github.com/home-assistant/core/issues/176486#issuecomment-5154115030)
